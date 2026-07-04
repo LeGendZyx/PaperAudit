@@ -1,26 +1,29 @@
 """The three specialist reviewer agents.
 
 Each agent gets the relevant slice of the paper plus the deterministic scan's
-results, investigates with tools (the same deterministic detectors, exposed as
+results, investigates with tools (the deterministic detectors, exposed as
 callable tools), and hands back structured findings. LLM judgement is used for
 extraction and interpretation — never for arithmetic.
+
+Agents talk to a provider-neutral `Backend` (see backends.py); the same code
+runs on Claude or DeepSeek. Tool definitions and user content are neutral; the
+backend renders them to the provider's wire format.
 """
 
 from __future__ import annotations
 
-import base64
 import io
 import json
 import urllib.parse
 from typing import Any
 
-import anthropic
 import httpx
 
 from ..detectors import grim, pvalues, references
 from ..ingest.pdf import PaperContent, PaperImage
 from ..report.model import Evidence, Finding
-from .client import run_specialist
+from .backends import Backend
+from PIL import Image
 
 MAX_TEXT_CHARS = 60_000
 _SHARED_RULES = """
@@ -53,7 +56,7 @@ def _to_findings(payload: dict | None, detector: str, category: str) -> list[Fin
     out: list[Finding] = []
     if not payload:
         return out
-    for f in payload.get("findings", []):
+    for f in payload.get("findings", []) or []:
         try:
             evidence = []
             if f.get("quote") or f.get("page"):
@@ -136,7 +139,7 @@ def _stats_handlers() -> dict[str, Any]:
     return {"grim_check": _grim, "recompute_p": _recompute}
 
 
-def run_statistics_agent(client: anthropic.Anthropic, content: PaperContent,
+def run_statistics_agent(backend: Backend, content: PaperContent,
                          prior: list[Finding]) -> list[Finding]:
     prior_lines = [f"- [{f.severity}] {f.title}" for f in prior if f.category == "statistics"]
     user = (
@@ -146,8 +149,7 @@ def run_statistics_agent(client: anthropic.Anthropic, content: PaperContent,
     )
     for i, page in enumerate(content.pages, start=1):
         user += f"\n===== page {i} =====\n{page}"
-    payload = run_specialist(
-        client,
+    payload = backend.run_specialist(
         system=STATS_SYSTEM,
         user_content=_clip(user),
         tools=STATS_TOOLS,
@@ -174,23 +176,16 @@ Report one finding per case with your verdict, and adjust severity accordingly
 """
 
 
-def _b64_png(img: PaperImage, max_side: int = 768) -> dict:
+def _image_part(img: PaperImage, max_side: int = 768) -> dict:
     pil = img.pil().convert("RGB")
-    pil.thumbnail((max_side, max_side))
+    pil.thumbnail((max_side, max_side), Image.LANCZOS)
     buf = io.BytesIO()
     pil.save(buf, format="PNG")
-    return {
-        "type": "image",
-        "source": {
-            "type": "base64",
-            "media_type": "image/png",
-            "data": base64.standard_b64encode(buf.getvalue()).decode("ascii"),
-        },
-    }
+    return {"type": "image", "png": buf.getvalue()}
 
 
-def run_image_agent(client: anthropic.Anthropic, dup_pairs, copy_moves) -> list[Finding]:
-    if not dup_pairs and not copy_moves:
+def run_image_agent(backend: Backend, dup_pairs, copy_moves) -> list[Finding]:
+    if not backend.supports_vision or (not dup_pairs and not copy_moves):
         return []
     blocks: list[dict] = [{"type": "text", "text":
         "Review the flagged image cases below and submit one assessment finding per case."}]
@@ -198,22 +193,16 @@ def run_image_agent(client: anthropic.Anthropic, dup_pairs, copy_moves) -> list[
         blocks.append({"type": "text", "text":
             f"\nCASE D{idx}: near-duplicate pair, hamming distance {p.distance}/64, "
             f"transform '{p.transform}'.\nImage A = {p.a.label}:"})
-        blocks.append(_b64_png(p.a))
+        blocks.append(_image_part(p.a))
         blocks.append({"type": "text", "text": f"Image B = {p.b.label}:"})
-        blocks.append(_b64_png(p.b))
+        blocks.append(_image_part(p.b))
     for idx, h in enumerate(copy_moves[:4], start=1):
         blocks.append({"type": "text", "text":
             f"\nCASE C{idx}: possible internal copy-move in {h.image.label}, "
             f"{h.n_matches} matched keypoints, displacement ~({h.shift[0]:.0f}, {h.shift[1]:.0f}) px:"})
-        blocks.append(_b64_png(h.image))
-    payload = run_specialist(
-        client,
-        system=IMAGE_SYSTEM,
-        user_content=blocks,
-        tools=[],
-        handlers={},
-        max_turns=4,
-    )
+        blocks.append(_image_part(h.image))
+    payload = backend.run_specialist(
+        system=IMAGE_SYSTEM, user_content=blocks, tools=[], handlers={}, max_turns=4)
     return _to_findings(payload, detector="agent:image-review", category="image")
 
 
@@ -299,7 +288,7 @@ def _references_section(content: PaperContent) -> str:
     return text[-15_000:]
 
 
-def run_reference_agent(client: anthropic.Anthropic, content: PaperContent,
+def run_reference_agent(backend: Backend, content: PaperContent,
                         prior: list[Finding], scan: references.RefScan | None) -> list[Finding]:
     prior_lines = [f"- [{f.severity}] {f.title}" for f in prior
                    if f.category in ("reference", "integrity")]
@@ -319,13 +308,8 @@ def run_reference_agent(client: anthropic.Anthropic, content: PaperContent,
     )
     http = references.make_client()
     try:
-        payload = run_specialist(
-            client,
-            system=REF_SYSTEM,
-            user_content=user,
-            tools=REF_TOOLS,
-            handlers=_ref_handlers(http),
-        )
+        payload = backend.run_specialist(
+            system=REF_SYSTEM, user_content=user, tools=REF_TOOLS, handlers=_ref_handlers(http))
     finally:
         http.close()
     return _to_findings(payload, detector="agent:references", category="reference")

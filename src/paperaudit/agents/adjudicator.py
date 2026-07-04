@@ -1,17 +1,15 @@
 """Adjudicator: cross-examines all findings and issues the panel verdict.
 
-Output is constrained to a JSON schema (structured outputs), so the pipeline
-always gets a machine-readable tier + human-readable summary.
+Provider-neutral — the backend returns the verdict as a dict (Claude via
+structured outputs, DeepSeek via JSON mode).
 """
 
 from __future__ import annotations
 
 import json
 
-import anthropic
-
 from ..report.model import Finding, Report, rule_based_tier
-from .client import DEFAULT_MODEL, MAX_TOKENS
+from .backends import Backend
 
 ADJUDICATOR_SYSTEM = """
 You chair PaperAudit, a research-integrity screening panel. Specialist reviewers
@@ -36,23 +34,6 @@ You are a screening tool, not a court. Never assert misconduct; describe what
 the evidence does and does not establish. Write for a journal editor.
 """
 
-VERDICT_SCHEMA = {
-    "type": "json_schema",
-    "schema": {
-        "type": "object",
-        "properties": {
-            "risk_tier": {"type": "string", "enum": ["clear", "needs_review", "high_concern"]},
-            "executive_summary": {"type": "string",
-                                  "description": "3-6 sentences for a journal editor."},
-            "rationale": {"type": "string",
-                          "description": "How the findings combine; what was discounted and why."},
-            "recommended_actions": {"type": "array", "items": {"type": "string"}},
-        },
-        "required": ["risk_tier", "executive_summary", "rationale", "recommended_actions"],
-        "additionalProperties": False,
-    },
-}
-
 
 def _findings_digest(findings: list[Finding]) -> str:
     items = []
@@ -61,7 +42,7 @@ def _findings_digest(findings: list[Finding]) -> str:
             filter(None, [
                 f"p.{e.page}" if e.page else None,
                 f"quote: {e.quote[:160]}" if e.quote else None,
-                f"data: {json.dumps(e.data, ensure_ascii=False)[:400]}" if e.data else None,
+                f"data: {json.dumps(e.data, ensure_ascii=False, default=str)[:400]}" if e.data else None,
             ])
         ) or "(no structured evidence)"
         items.append(
@@ -71,8 +52,7 @@ def _findings_digest(findings: list[Finding]) -> str:
     return "\n".join(items) if items else "(no findings — all scans clean)"
 
 
-def adjudicate(client: anthropic.Anthropic, report: Report, findings: list[Finding],
-               model: str | None = None) -> None:
+def adjudicate(backend: Backend, report: Report, findings: list[Finding]) -> None:
     """Fill risk_tier / executive_summary / rationale / recommended_actions on `report`."""
     user = (
         f"Paper: {report.title_guess}\nPages: {report.n_pages}\n"
@@ -80,17 +60,8 @@ def adjudicate(client: anthropic.Anthropic, report: Report, findings: list[Findi
         f"Panel findings:\n{_findings_digest(findings)}\n\n"
         "Issue the panel verdict."
     )
-    resp = client.messages.create(
-        model=model or DEFAULT_MODEL,
-        max_tokens=MAX_TOKENS,
-        thinking={"type": "adaptive"},
-        system=ADJUDICATOR_SYSTEM,
-        output_config={"format": VERDICT_SCHEMA},
-        messages=[{"role": "user", "content": user}],
-    )
-    text = next((b.text for b in resp.content if b.type == "text"), "")
-    verdict = json.loads(text)
+    verdict = backend.adjudicate(system=ADJUDICATOR_SYSTEM, user=user)
     report.risk_tier = verdict["risk_tier"]
-    report.executive_summary = verdict["executive_summary"]
-    report.rationale = verdict["rationale"]
+    report.executive_summary = verdict.get("executive_summary", "")
+    report.rationale = verdict.get("rationale", "")
     report.recommended_actions = list(verdict.get("recommended_actions", []))

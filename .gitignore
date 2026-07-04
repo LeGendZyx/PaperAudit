@@ -13,6 +13,7 @@ venv/
 # PaperAudit outputs
 *.audit.md
 *.audit.json
+*.attestation.json
 
 # Keep the committed demo paper, ignore ad-hoc ones
 /examples/*.pdf

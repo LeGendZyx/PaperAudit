@@ -3,6 +3,8 @@
     paperaudit check paper.pdf              full panel review (needs Anthropic auth)
     paperaudit check paper.pdf --no-llm     deterministic detectors only
     paperaudit check paper.pdf --offline    skip network (Crossref) checks
+    paperaudit check paper.pdf --publish-chain  attest a flagged paper on chain
+    paperaudit chain paper.attestation.json     verify / submit a saved attestation
     paperaudit demo                         generate the synthetic demo paper
 
 Exit codes: 0 = clear/needs_review, 1 = high_concern, 2 = error.
@@ -50,12 +52,19 @@ def _cmd_check(args: argparse.Namespace) -> int:
         use_llm=not args.no_llm,
         offline=args.offline,
         max_refs=args.max_refs,
+        provider=args.provider,
         model=args.model,
+        base_url=args.base_url,
         progress=lambda msg: console.print(f"[dim]-> {msg}[/dim]"),
     )
 
     out_dir = pathlib.Path(args.out) if args.out else pdf.parent
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    # On-chain collection: flagged papers can be attested to an append-only ledger.
+    if args.publish_chain:
+        _publish_to_chain(report, pdf, out_dir, doi=args.doi, uri=args.chain_uri)
+
     md_path = out_dir / (pdf.stem + ".audit.md")
     json_path = out_dir / (pdf.stem + ".audit.json")
     md_path.write_text(render_markdown(report), encoding="utf-8")
@@ -88,6 +97,63 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return 1 if report.risk_tier == "high_concern" else 0
 
 
+def _publish_to_chain(report, pdf: pathlib.Path, out_dir: pathlib.Path,
+                      *, doi: str | None, uri: str) -> None:
+    from .chain import build_attestation, publish
+
+    att = build_attestation(report, pdf_path=str(pdf), doi=doi, uri=uri)
+    if att is None:
+        console.print("[dim]Chain: paper is not flagged (clear/unassessed) — "
+                      "nothing collected. Only needs_review/high_concern is published.[/dim]")
+        return
+    report.attestation = att
+    att_path = out_dir / (pdf.stem + ".attestation.json")
+    import json as _json
+    att_path.write_text(_json.dumps(att, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    receipt = publish(att, uri=uri)
+    report.attestation = {**att, "chain_receipt": receipt}
+    if receipt.get("submitted"):
+        console.print(Panel(
+            f"[bold green]Recorded on chain[/bold green]\n"
+            f"tx: {receipt['tx_hash']}\nblock: {receipt['block']}\n"
+            f"attestation: {att['attestation_hash']}",
+            title="On-chain collection", expand=False))
+    else:
+        console.print(Panel(
+            f"[yellow]Attestation prepared but not submitted[/yellow]\n"
+            f"reason: {receipt.get('reason')}\n"
+            f"attestation: {att['attestation_hash']}\n"
+            f"written to: {att_path}",
+            title="On-chain collection", expand=False))
+
+
+def _cmd_chain(args: argparse.Namespace) -> int:
+    import json as _json
+
+    from .chain import publish, verify_attestation
+
+    att_path = pathlib.Path(args.attestation)
+    if not att_path.exists():
+        console.print(f"[red]No such attestation file:[/red] {att_path}")
+        return 2
+    att = _json.loads(att_path.read_text(encoding="utf-8"))
+    att.pop("chain_receipt", None)  # ignore a previously attached receipt
+
+    check = verify_attestation(att)
+    if not check["ok"]:
+        console.print(f"[red]Attestation hash mismatch[/red] — record may be tampered.\n"
+                      f"expected {check['expected']}\nfound    {check['found']}")
+        return 2
+    console.print(f"[green]Attestation intact[/green] ({att['attestation_hash']})")
+
+    if args.verify_only:
+        return 0
+    receipt = publish(att, uri=att.get("uri", ""))
+    console.print(_json.dumps(receipt, indent=2, ensure_ascii=False))
+    return 0 if receipt.get("submitted") else 0
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     from .demo import build
 
@@ -111,9 +177,28 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("--no-llm", action="store_true", help="deterministic detectors only")
     p_check.add_argument("--offline", action="store_true", help="skip Crossref network checks")
     p_check.add_argument("--max-refs", type=int, default=25, help="max DOIs to verify (default 25)")
-    p_check.add_argument("--model", default=None, help="override Anthropic model id")
+    p_check.add_argument("--provider", default=None,
+                         help="LLM provider: anthropic (default) | deepseek | openai | "
+                              "custom. Or set PAPERAUDIT_PROVIDER.")
+    p_check.add_argument("--model", default=None, help="override the model id for the provider")
+    p_check.add_argument("--base-url", default=None,
+                         help="override the OpenAI-compatible base URL (for custom endpoints)")
     p_check.add_argument("--out", default=None, help="output directory for reports")
+    p_check.add_argument("--publish-chain", action="store_true",
+                         help="if the paper is flagged, write an attestation and record it "
+                              "on the PaperAuditRegistry (needs PAPERAUDIT_CHAIN_* env; "
+                              "otherwise writes a prepared, unsubmitted attestation)")
+    p_check.add_argument("--doi", default=None,
+                         help="paper DOI for the on-chain attestation (else the PDF hash is used)")
+    p_check.add_argument("--chain-uri", default="",
+                         help="optional URI to the full report to embed in the attestation")
     p_check.set_defaults(func=_cmd_check)
+
+    p_chain = sub.add_parser("chain", help="verify / submit a saved attestation to the registry")
+    p_chain.add_argument("attestation", help="path to a *.attestation.json file")
+    p_chain.add_argument("--verify-only", action="store_true",
+                         help="only recompute and check the attestation hash; do not submit")
+    p_chain.set_defaults(func=_cmd_chain)
 
     p_demo = sub.add_parser("demo", help="generate the synthetic demo paper")
     p_demo.add_argument("--out", default=None, help="output PDF path")

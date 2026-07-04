@@ -4,6 +4,11 @@ Degrades gracefully:
   * no network  → reference checks report themselves unavailable;
   * no LLM auth → deterministic findings + rule-based triage (still useful);
   * LLM available → agents extend the findings and an adjudicator sets the tier.
+
+Provider-agnostic: the agent panel runs on Claude or on any OpenAI-compatible
+endpoint (DeepSeek, …), selected via `provider`. DeepSeek has no vision, so the
+image-review agent is skipped there — but the deterministic image-duplication
+detection still runs, since it uses no LLM.
 """
 
 from __future__ import annotations
@@ -11,16 +16,29 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
-import anthropic
-
-from .agents import adjudicate, make_client, run_image_agent, run_reference_agent, run_statistics_agent
-from .agents.client import DEFAULT_MODEL
+from .agents import (
+    BackendUnavailable,
+    adjudicate,
+    build_backend,
+    resolve_config,
+    run_image_agent,
+    run_lead_planner,
+    run_reference_agent,
+    run_statistics_agent,
+)
 from .detectors.grim import scan_text_for_grim
 from .detectors.image_dup import scan_images
 from .detectors.pvalues import scan_text_for_pvalues
 from .detectors.references import check_references
 from .ingest.pdf import load_paper
 from .report.model import Report, dedup_findings, rule_based_tier
+
+_UNAVAILABLE_MSG = {
+    "auth": ("LLM review unavailable: missing/invalid credentials for provider '{p}'. "
+             "Set {env} (or the provider's key) and re-run for the full panel review."),
+    "network": "LLM review unavailable: cannot reach provider '{p}' (network).",
+    "other": "LLM review unavailable for provider '{p}': {msg}",
+}
 
 
 def audit(
@@ -29,7 +47,9 @@ def audit(
     use_llm: bool = True,
     offline: bool = False,
     max_refs: int = 25,
+    provider: str | None = None,
     model: str | None = None,
+    base_url: str | None = None,
     progress: Callable[[str], None] = lambda msg: None,
 ) -> Report:
     progress("Parsing PDF (text, images, metadata)...")
@@ -59,57 +79,76 @@ def audit(
         report.risk_tier = rule_based_tier(report.findings)
         return report
 
-    progress("Convening AI review panel (statistics / images / references)...")
+    cfg = resolve_config(provider=provider, model=model, base_url=base_url)
+    progress(f"Convening AI review panel via {cfg.provider} ({cfg.model})...")
 
-    # Fail fast before spinning up three parallel agents: construct the client and
-    # run one cheap auth-gated probe (count_tokens). Auth resolves lazily, so the
-    # real check is the request, not the constructor — and it may surface as a
-    # TypeError ("Could not resolve authentication method") rather than a 401.
-    client = None
-    unavailable_note = None
+    # Fail fast before spinning up the panel: build + probe the backend once.
+    backend = None
     try:
-        client = make_client()
-        client.messages.count_tokens(model=model or DEFAULT_MODEL,
-                                     messages=[{"role": "user", "content": "ping"}])
-    except anthropic.APIConnectionError:
-        unavailable_note = "LLM review unavailable: cannot reach the Anthropic API (network)."
-    except anthropic.AuthenticationError:
-        unavailable_note = ("LLM review unavailable: Anthropic credentials were rejected (401). "
-                            "Check ANTHROPIC_API_KEY and re-run.")
-    except Exception:
-        unavailable_note = ("LLM review unavailable: no Anthropic credentials. Set "
-                            "ANTHROPIC_API_KEY (or run `ant auth login`) and re-run for the "
-                            "full panel review.")
-    if unavailable_note is not None:
-        report.notes.append(unavailable_note)
+        backend = build_backend(cfg)
+        backend.probe()
+    except BackendUnavailable as exc:
+        tmpl = _UNAVAILABLE_MSG.get(exc.reason, _UNAVAILABLE_MSG["other"])
+        report.notes.append(tmpl.format(p=cfg.provider, env=cfg.api_key_env, msg=exc))
+        report.risk_tier = rule_based_tier(report.findings)
+        return report
+    except Exception as exc:
+        report.notes.append(f"LLM review unavailable for provider '{cfg.provider}': {exc}")
         report.risk_tier = rule_based_tier(report.findings)
         return report
 
+    has_image_cases = bool(dup_pairs or copy_moves)
+    if not backend.supports_vision and has_image_cases:
+        report.notes.append(
+            f"Image-review agent skipped: provider '{cfg.provider}' has no vision support. "
+            "Deterministic image-duplication detection still applied."
+        )
+
     try:
         deterministic = list(report.findings)
+
+        # Lead reviewer decides which specialists are worth convening for THIS paper.
+        # Only offer specialists that can actually do something this run.
+        available = ["statistics"]
+        if backend.supports_vision and has_image_cases:
+            available.append("image")
+        if not offline:
+            available.append("references")
+        progress("Lead reviewer planning the panel...")
+        try:
+            plan = run_lead_planner(backend, content, deterministic, available=available)
+        except Exception as exc:
+            plan = {"convene": available, "rationale": f"(planning failed: {exc}; convened all)",
+                    "priorities": ""}
+        report.lead_plan = plan
+        convene = set(plan["convene"])
+        skipped = [s for s in available if s not in convene]
+        if skipped:
+            report.notes.append(
+                f"Lead reviewer convened {sorted(convene)}, stood down {skipped}: "
+                f"{plan.get('rationale', '')}".strip())
+
         with ThreadPoolExecutor(max_workers=3) as pool:
-            fut_stats = pool.submit(run_statistics_agent, client, content, deterministic)
-            fut_imgs = pool.submit(run_image_agent, client, dup_pairs, copy_moves)
-            fut_refs = None
-            if not offline:
-                fut_refs = pool.submit(run_reference_agent, client, content, deterministic, ref_scan)
-            report.findings += fut_stats.result()
-            report.findings += fut_imgs.result()
+            fut_stats = (pool.submit(run_statistics_agent, backend, content, deterministic)
+                         if "statistics" in convene else None)
+            fut_imgs = (pool.submit(run_image_agent, backend, dup_pairs, copy_moves)
+                        if "image" in convene else None)
+            fut_refs = (pool.submit(run_reference_agent, backend, content, deterministic, ref_scan)
+                        if "references" in convene else None)
+            if fut_stats is not None:
+                report.findings += fut_stats.result()
+            if fut_imgs is not None:
+                report.findings += fut_imgs.result()
             if fut_refs is not None:
                 report.findings += fut_refs.result()
 
         report.findings = dedup_findings(report.findings)
         progress("Adjudicating panel verdict...")
-        adjudicate(client, report, report.findings, model=model)
+        adjudicate(backend, report, report.findings)
         report.llm_used = True
-    except anthropic.AuthenticationError:
-        report.notes.append(
-            "LLM review unavailable: Anthropic credentials were rejected (401). "
-            "Check ANTHROPIC_API_KEY and re-run."
-        )
-        report.risk_tier = rule_based_tier(report.findings)
-    except anthropic.APIConnectionError:
-        report.notes.append("LLM review unavailable: cannot reach the Anthropic API (network).")
+        report.llm_provider = backend.name
+    except BackendUnavailable as exc:
+        report.notes.append(f"LLM review interrupted ({exc.reason}): {exc}; risk tier is rule-based.")
         report.risk_tier = rule_based_tier(report.findings)
     except Exception as exc:
         report.notes.append(f"LLM review failed ({type(exc).__name__}: {exc}); "

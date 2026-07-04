@@ -37,8 +37,8 @@ def render_markdown(report: Report) -> str:
     lines.append("")
     lines.append(f"**Paper:** {report.title_guess}  ")
     lines.append(f"**File:** `{report.paper_path}`  ")
-    lines.append(f"**Pages:** {report.n_pages} · **Generated:** {now} · "
-                 f"**AI panel:** {'yes' if report.llm_used else 'no (deterministic only)'}")
+    panel = f"yes ({report.llm_provider})" if report.llm_used else "no (deterministic only)"
+    lines.append(f"**Pages:** {report.n_pages} · **Generated:** {now} · **AI panel:** {panel}")
     lines.append("")
     lines.append(f"## Verdict: {TIER_LABEL.get(report.risk_tier, report.risk_tier)}")
     lines.append("")
@@ -58,6 +58,31 @@ def render_markdown(report: Report) -> str:
         lines.append("")
         for a in report.recommended_actions:
             lines.append(f"- {a}")
+        lines.append("")
+
+    if report.lead_plan:
+        lp = report.lead_plan
+        lines.append("### Lead reviewer's plan")
+        lines.append("")
+        lines.append(f"Convened specialists: **{', '.join(lp.get('convene', [])) or 'none'}**.")
+        if lp.get("rationale"):
+            lines.append("")
+            lines.append(lp["rationale"])
+        lines.append("")
+
+    if report.attestation:
+        att = report.attestation
+        receipt = att.get("chain_receipt", {})
+        lines.append("### On-chain attestation")
+        lines.append("")
+        lines.append(f"- **Attestation:** `{att.get('attestation_hash', '')}`")
+        lines.append(f"- **Content (PDF) hash:** `{att.get('content_hash', '')}`")
+        lines.append(f"- **Paper id:** `{att.get('paper_id', '')}` · tier `{att.get('risk_tier', '')}`")
+        if receipt.get("submitted"):
+            lines.append(f"- **Recorded on chain:** tx `{receipt.get('tx_hash', '')}` "
+                         f"in block {receipt.get('block', '')}")
+        elif receipt:
+            lines.append(f"- **Status:** prepared, not submitted — {receipt.get('reason', '')}")
         lines.append("")
 
     by_cat: dict[str, list[Finding]] = {}

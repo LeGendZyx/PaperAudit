@@ -54,6 +54,9 @@ class Report:
     rationale: str = ""
     recommended_actions: list[str] = field(default_factory=list)
     llm_used: bool = False
+    llm_provider: str = ""
+    lead_plan: dict = field(default_factory=dict)
+    attestation: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:

@@ -59,6 +59,11 @@ Every finding is anchored to concrete evidence: a page number, a verbatim quote,
                  └───────────────┬──────────────────────────────┘
                                  ▼
         ┌────────────────────────────────────────────────────────────┐
+        │  Lead reviewer (orchestrator agent) — reads the paper +    │
+        │  the scan, DECIDES which specialists to convene for it     │
+        └───────────────┬────────────────────────────────────────────┘
+                        ▼
+        ┌────────────────────────────────────────────────────────────┐
         │  Specialist panel (parallel) — each carries the detectors  │
         │  as callable tools and adds what the scan missed           │
         │   • Statistics agent   • Image-review agent (vision)       │
@@ -71,9 +76,48 @@ Every finding is anchored to concrete evidence: a page number, a verbatim quote,
         └───────────────┬────────────────────────────────────────────┘
                         ▼
               Markdown + JSON report (every finding evidence-linked)
+                        │
+                        ▼  (optional, flagged papers only)
+        ┌────────────────────────────────────────────────────────────┐
+        │  On-chain attestation → PaperAuditRegistry (append-only)   │
+        └────────────────────────────────────────────────────────────┘
 ```
 
+The agency is not confined to leaf nodes. A **lead reviewer** agent plans the panel — it reads the paper's front matter and the deterministic scan, then decides which specialists are worth convening for *this* paper (a purely theoretical paper needs no image forensics; a paper with no statistics needs no statistics deep-dive). This makes the whole system agent-driven, not a fixed workflow with agentic leaves. Skipping a specialist never suppresses the deterministic detectors — they always run — so the lead can only focus effort, never blind the panel.
+
 Each specialist ends its run by calling a `submit_findings` tool, so the pipeline always receives a **structured, machine-readable hand-off** — the agents make real decisions, they don't stop at a chat message.
+
+## On-chain collection of flagged papers (Ethereum)
+
+When a paper is flagged (`needs_review` / `high_concern`), PaperAudit can record an **immutable, publicly verifiable attestation** on an append-only Ethereum registry — a shared "collection" of screened-and-flagged papers that no single publisher controls.
+
+What goes on chain is a **privacy-preserving fingerprint**, not the paper or the accusations:
+
+- the paper's identity (DOI, or the SHA-256 of the exact PDF screened),
+- the SHA-256 of the PDF bytes (so anyone with the file can prove it's the one screened),
+- the risk tier + a SHA-256 of the findings digest (so a full off-chain report can be proven to match — without publishing it),
+- the tool version and a UTC timestamp.
+
+It is explicitly **not a verdict of misconduct**: an attestation says "this file was flagged for human review at this time," pointing to an off-chain evidence report by hash. `clear` screenings are never collected.
+
+```bash
+# Attest a flagged paper. With no chain configured it writes a prepared,
+# unsubmitted attestation (so a demo works with zero setup):
+paperaudit check paper.pdf --publish-chain --doi 10.1234/abcd
+
+# Configure a chain to actually submit (keys stay in env, never in git):
+export PAPERAUDIT_CHAIN_RPC=https://sepolia.infura.io/v3/...
+export PAPERAUDIT_CHAIN_KEY=0x...            # submitter private key
+export PAPERAUDIT_CHAIN_CONTRACT=0x...       # deployed PaperAuditRegistry
+pip install 'paperaudit[chain]'              # web3 + eth-account
+paperaudit check paper.pdf --publish-chain
+
+# Verify a saved attestation is intact (tamper-evident), then submit it:
+paperaudit chain paper.attestation.json --verify-only
+paperaudit chain paper.attestation.json
+```
+
+The Solidity contract is in [`contracts/PaperAuditRegistry.sol`](contracts/PaperAuditRegistry.sol) (append-only, rejects duplicate attestations, emits a `PaperFlagged` event). The attestation builder is pure and unit-tested; the registry client degrades gracefully when web3 or the chain isn't configured.
 
 ## Quickstart
 
@@ -104,6 +148,32 @@ PaperAudit is useful at every capability level:
 - **No network** (`--offline`) → skips Crossref, everything else runs.
 - **Full credentials** → the agent panel extends the findings and the adjudicator sets the tier.
 
+### Provider-agnostic — Claude or DeepSeek
+
+The agent panel is not locked to one vendor. Pick the provider with `--provider` (or `PAPERAUDIT_PROVIDER`) — reinforcing the point that an open-science tool should run on the cheapest capable model an under-resourced lab can afford.
+
+```bash
+# Anthropic Claude (default) — full panel incl. image-review vision agent
+export ANTHROPIC_API_KEY=sk-ant-...
+paperaudit check paper.pdf
+
+# DeepSeek (OpenAI-compatible) — statistics + references + adjudicator
+export DEEPSEEK_API_KEY=sk-...
+paperaudit check paper.pdf --provider deepseek
+
+# Any OpenAI-compatible endpoint
+paperaudit check paper.pdf --provider openai --model gpt-4o        # OPENAI_API_KEY
+paperaudit check paper.pdf --provider custom --base-url https://... --model your-model
+```
+
+| Provider | Vision (image-review agent) | Deterministic image detection | Default model |
+|---|---|---|---|
+| `anthropic` | ✅ yes | ✅ | `claude-opus-4-8` |
+| `deepseek` | ❌ text-only — agent skipped | ✅ still runs | `deepseek-chat` |
+| `openai` | ✅ (gpt-4o class) | ✅ | `gpt-4o` |
+
+**DeepSeek notes.** The API is text-only, so the *image-review* agent (which judges whether a flagged duplicate is benign) is skipped — but the deterministic perceptual-hash detection that actually *finds* mirrored/reused figures uses no LLM and still runs. DeepSeek is migrating from `deepseek-chat` to `deepseek-v4-pro` / `deepseek-v4-flash`; if `deepseek-chat` is unavailable on your account, pass `--model deepseek-v4-pro`. Under DeepSeek the structured hand-offs use JSON mode rather than forced tool calls (more reliable there).
+
 ## The demo paper
 
 `paperaudit demo` builds a synthetic PDF with five planted anomalies, each with a ground-truth answer the detectors must hit:
@@ -129,14 +199,15 @@ from paperaudit.detectors.references import check_references
 
 - `detectors/` — standalone, deterministic, unit-tested integrity checks.
 - `ingest/` — PDF → text + figures + metadata.
-- `agents/` — the specialist + adjudicator layer (swap in your own tools).
+- `agents/` — the lead-reviewer orchestrator + specialist + adjudicator layer (swap in your own tools).
 - `report/` — the `Finding`/`Report` schema, dedup, Markdown/JSON rendering.
+- `chain/` — the on-chain attestation builder + registry client (pure/testable core).
 
 ## Tests
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 26 tests: detectors, pipeline, agent tool-loop
+pytest -q          # 39 tests: detectors, pipeline, agent tool-loop, lead planner, chain
 ```
 
 The deterministic detectors are tested against known-answer cases (GRIM impossibility, p-value decision flips, mirrored-image detection, mocked-Crossref reference checks). The agent tool-loop is tested with a scripted fake client.
@@ -148,9 +219,9 @@ The deterministic detectors are tested against known-answer cases (GRIM impossib
 - GRIM assumes integer-valued items; the tool says so in every GRIM finding.
 - It is a **screening** tool. It rules items *in* for human review; it never rules misconduct *proven*.
 
-## Model
+## Models & providers
 
-Uses Anthropic Claude (default `claude-opus-4-8`) for the agent panel via the official SDK, with adaptive thinking and structured tool hand-offs. Credentials resolve from `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or an `ant auth login` profile. Override the model with `--model`.
+The agent panel runs on **Claude** (default, via the official Anthropic SDK — adaptive thinking, structured outputs, vision) or on any **OpenAI-compatible endpoint** such as **DeepSeek** (via the `openai` SDK — function calling, JSON mode). Select with `--provider` / `PAPERAUDIT_PROVIDER`; override the model with `--model` / `PAPERAUDIT_MODEL` and a custom endpoint with `--base-url`. Credentials resolve per provider: `ANTHROPIC_API_KEY` (or `ant auth login`) for Claude, `DEEPSEEK_API_KEY` for DeepSeek, `OPENAI_API_KEY` for OpenAI. See **Provider-agnostic** above for the capability matrix.
 
 ## License
 
