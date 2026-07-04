@@ -50,6 +50,7 @@ def audit(
     provider: str | None = None,
     model: str | None = None,
     base_url: str | None = None,
+    api_key: str | None = None,
     progress: Callable[[str], None] = lambda msg: None,
 ) -> Report:
     progress("Parsing PDF (text, images, metadata)...")
@@ -79,7 +80,7 @@ def audit(
         report.risk_tier = rule_based_tier(report.findings)
         return report
 
-    cfg = resolve_config(provider=provider, model=model, base_url=base_url)
+    cfg = resolve_config(provider=provider, model=model, base_url=base_url, api_key=api_key)
     progress(f"Convening AI review panel via {cfg.provider} ({cfg.model})...")
 
     # Fail fast before spinning up the panel: build + probe the backend once.

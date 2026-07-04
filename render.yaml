@@ -1,0 +1,17 @@
+# Render blueprint — one-click deploy of the PaperAudit web UI.
+# In Render: New > Blueprint, point it at this repo. Or connect the repo as a
+# Web Service with Docker runtime; Render auto-detects this file.
+services:
+  - type: web
+    name: paperaudit
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      # The public demo runs deterministic-only by default; visitors paste their
+      # own key for the AI panel. To enable a server-side panel instead, set a
+      # provider key here (kept out of git) and it becomes the fallback.
+      - key: PYTHONUNBUFFERED
+        value: "1"

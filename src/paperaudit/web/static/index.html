@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PaperAudit — research-integrity screening</title>
+<style>
+  :root{
+    --bg:#f6f7fb; --panel:#ffffff; --ink:#1a1d29; --muted:#606374; --line:#e7e9f0;
+    --brand:#5b5bd6; --brand-ink:#ffffff; --field:#fbfbfe;
+    --green:#2e9e5b; --amber:#c9891b; --red:#d4483b;
+    --green-bg:#e9f7ef; --amber-bg:#fdf3e0; --red-bg:#fcebe9;
+    --shadow:0 1px 2px rgba(20,22,40,.06),0 8px 24px rgba(20,22,40,.06);
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#0f1117; --panel:#171a23; --ink:#e8eaf2; --muted:#9aa0b4; --line:#262a37;
+      --brand:#7b7bf0; --field:#11131a;
+      --green:#4ac47e; --amber:#e0a745; --red:#ec6a5e;
+      --green-bg:#132318; --amber-bg:#2a2110; --red-bg:#2a1512;
+      --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.35);
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  .wrap{max-width:860px;margin:0 auto;padding:32px 20px 80px}
+  header{text-align:center;margin-bottom:28px}
+  .logo{display:inline-flex;align-items:center;gap:10px;font-weight:700;font-size:26px;letter-spacing:-.02em}
+  .logo .dot{width:26px;height:26px;border-radius:8px;background:var(--brand);
+    display:inline-grid;place-items:center;color:#fff;font-size:15px}
+  header p{color:var(--muted);margin:.5em auto 0;max-width:560px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;
+    box-shadow:var(--shadow);padding:22px;margin-bottom:18px}
+  .drop{border:2px dashed var(--line);border-radius:14px;padding:34px 20px;text-align:center;
+    cursor:pointer;transition:.15s;background:var(--field)}
+  .drop:hover,.drop.over{border-color:var(--brand);background:color-mix(in srgb,var(--brand) 7%,var(--field))}
+  .drop strong{color:var(--brand)}
+  .drop .fname{margin-top:10px;font-weight:600;color:var(--ink)}
+  .opts{display:flex;flex-direction:column;gap:14px;margin-top:20px}
+  .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  label.chk{display:flex;align-items:center;gap:9px;cursor:pointer;user-select:none}
+  input[type=checkbox]{width:17px;height:17px;accent-color:var(--brand)}
+  .sub{margin:6px 0 0 27px;padding-left:14px;border-left:2px solid var(--line);
+    display:none;flex-direction:column;gap:10px}
+  .sub.show{display:flex}
+  input[type=text],input[type=password],select{width:100%;padding:9px 11px;border:1px solid var(--line);
+    border-radius:9px;background:var(--field);color:var(--ink);font:inherit}
+  input:focus,select:focus{outline:none;border-color:var(--brand)}
+  .hint{color:var(--muted);font-size:12.5px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  @media(max-width:520px){.grid2{grid-template-columns:1fr}}
+  button.run{margin-top:22px;width:100%;padding:13px;border:0;border-radius:11px;
+    background:var(--brand);color:var(--brand-ink);font-weight:650;font-size:15.5px;cursor:pointer}
+  button.run:disabled{opacity:.55;cursor:default}
+  .status{display:none;margin-top:16px;color:var(--muted);text-align:center}
+  .status.show{display:block}
+  .spin{display:inline-block;width:15px;height:15px;border:2px solid var(--line);
+    border-top-color:var(--brand);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:7px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  #results{display:none}
+  .verdict{border-radius:16px;padding:20px 22px;margin-bottom:18px;border:1px solid transparent}
+  .verdict h2{margin:0 0 4px;font-size:20px;letter-spacing:-.01em}
+  .verdict .counts{color:var(--muted);font-size:13.5px;margin-top:8px}
+  .v-clear{background:var(--green-bg);border-color:color-mix(in srgb,var(--green) 30%,transparent)}
+  .v-clear h2{color:var(--green)}
+  .v-needs_review{background:var(--amber-bg);border-color:color-mix(in srgb,var(--amber) 30%,transparent)}
+  .v-needs_review h2{color:var(--amber)}
+  .v-high_concern{background:var(--red-bg);border-color:color-mix(in srgb,var(--red) 30%,transparent)}
+  .v-high_concern h2{color:var(--red)}
+  .v-not_assessed,.v-clear.dim{background:var(--field)}
+  .sec-title{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);
+    margin:26px 0 12px;font-weight:650}
+  .finding{border:1px solid var(--line);border-left-width:4px;border-radius:12px;padding:14px 16px;margin-bottom:10px;background:var(--panel)}
+  .finding.high{border-left-color:var(--red)}
+  .finding.medium{border-left-color:var(--amber)}
+  .finding.low{border-left-color:var(--brand)}
+  .finding.info{border-left-color:var(--muted)}
+  .finding .top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+  .tag{font-size:11px;font-weight:650;padding:2px 8px;border-radius:20px;text-transform:uppercase;letter-spacing:.03em}
+  .tag.high{background:var(--red-bg);color:var(--red)}
+  .tag.medium{background:var(--amber-bg);color:var(--amber)}
+  .tag.low{background:color-mix(in srgb,var(--brand) 14%,transparent);color:var(--brand)}
+  .tag.info{background:var(--field);color:var(--muted)}
+  .finding .ttl{font-weight:650}
+  .finding .meta{color:var(--muted);font-size:12px;margin-left:auto;font-family:ui-monospace,Menlo,Consolas,monospace}
+  .finding .detail{color:var(--ink);margin:2px 0}
+  .quote{margin:8px 0 0;padding:8px 12px;border-left:3px solid var(--line);background:var(--field);
+    border-radius:0 8px 8px 0;color:var(--muted);font-size:13.5px}
+  .rec{margin-top:8px;font-size:13.5px}.rec b{color:var(--brand)}
+  .info-card{background:var(--field);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:10px}
+  .info-card code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
+  .notes{color:var(--muted);font-size:13px}
+  .err{background:var(--red-bg);color:var(--red);border:1px solid color-mix(in srgb,var(--red) 30%,transparent);
+    border-radius:12px;padding:14px 16px;margin-top:16px;display:none}
+  footer{text-align:center;color:var(--muted);font-size:12.5px;margin-top:36px;line-height:1.7}
+  footer a{color:var(--brand);text-decoration:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo"><span class="dot">✓</span> PaperAudit</div>
+    <p>Open-source multi-agent screening for research-integrity anomalies. Upload a
+       published paper — get an evidence-anchored triage. <b>A screening tool, not a judge.</b></p>
+  </header>
+
+  <div class="card">
+    <div class="drop" id="drop">
+      <div>Drag a PDF here, or <strong>click to choose</strong></div>
+      <div class="fname" id="fname"></div>
+      <input type="file" id="file" accept="application/pdf" hidden />
+    </div>
+
+    <div class="opts">
+      <label class="chk"><input type="checkbox" id="online" checked />
+        Verify references online (Crossref &amp; Retraction Watch)</label>
+
+      <div>
+        <label class="chk"><input type="checkbox" id="llm" />
+          Convene the AI review panel <span class="hint">(needs your own provider key)</span></label>
+        <div class="sub" id="llmsub">
+          <div class="grid2">
+            <select id="provider">
+              <option value="anthropic">Anthropic (Claude) — vision</option>
+              <option value="deepseek">DeepSeek — text only</option>
+              <option value="openai">OpenAI (GPT-4o)</option>
+            </select>
+            <input type="text" id="model" placeholder="model (optional override)" />
+          </div>
+          <input type="password" id="key" placeholder="Your API key (used once, never stored)" />
+          <div class="hint">Sent over HTTPS for this single request only. It is not logged or saved.</div>
+        </div>
+      </div>
+
+      <div>
+        <label class="chk"><input type="checkbox" id="chain" />
+          Prepare an on-chain attestation if the paper is flagged</label>
+        <div class="sub" id="chainsub">
+          <input type="text" id="doi" placeholder="Paper DOI (optional; else the PDF hash is used)" />
+          <div class="hint">Builds a tamper-evident record for the append-only PaperAuditRegistry.
+            The web demo prepares it; submitting requires a configured chain.</div>
+        </div>
+      </div>
+    </div>
+
+    <button class="run" id="run" disabled>Screen paper</button>
+    <div class="status" id="status"><span class="spin"></span><span id="statustext">Screening…</span></div>
+    <div class="err" id="err"></div>
+  </div>
+
+  <div id="results"></div>
+
+  <footer>
+    Deterministic detectors (GRIM · p-values · image hashing · Crossref) are reproducible;
+    agent findings are model judgements and must be verified.<br/>
+    Open-source · <a href="https://github.com/LeGendZyx/PaperAudit" target="_blank" rel="noopener">GitHub</a>
+    · built for GCC × ETH (AI for Good / open science)
+  </footer>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const drop=$("#drop"), fileInput=$("#file"), fname=$("#fname"),
+      runBtn=$("#run"), statusEl=$("#status"), statusText=$("#statustext"),
+      errEl=$("#err"), results=$("#results");
+let chosen=null;
+
+drop.onclick=()=>fileInput.click();
+fileInput.onchange=e=>setFile(e.target.files[0]);
+["dragover","dragenter"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add("over");}));
+["dragleave","drop"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove("over");}));
+drop.addEventListener("drop",e=>{if(e.dataTransfer.files[0])setFile(e.dataTransfer.files[0]);});
+function setFile(f){
+  if(!f)return;
+  if(!f.name.toLowerCase().endsWith(".pdf")){showErr("Please choose a .pdf file.");return;}
+  chosen=f; fname.textContent="📄 "+f.name; runBtn.disabled=false; errEl.style.display="none";
+}
+$("#llm").onchange=e=>$("#llmsub").classList.toggle("show",e.target.checked);
+$("#chain").onchange=e=>$("#chainsub").classList.toggle("show",e.target.checked);
+
+function showErr(m){errEl.textContent=m;errEl.style.display="block";}
+const esc=s=>(s==null?"":String(s)).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+runBtn.onclick=async()=>{
+  if(!chosen)return;
+  if($("#llm").checked && !$("#key").value.trim()){
+    showErr("The AI panel needs your provider API key — or untick it to run deterministic-only.");return;
+  }
+  errEl.style.display="none"; results.style.display="none"; results.innerHTML="";
+  runBtn.disabled=true; statusEl.classList.add("show");
+  statusText.textContent = $("#llm").checked ? "Screening + convening the AI panel (can take a minute)…" : "Running deterministic detectors…";
+
+  const fd=new FormData();
+  fd.append("pdf",chosen);
+  fd.append("offline", (!$("#online").checked).toString());
+  fd.append("use_llm", $("#llm").checked.toString());
+  fd.append("provider",$("#provider").value);
+  fd.append("model",$("#model").value.trim());
+  fd.append("api_key",$("#key").value.trim());
+  fd.append("publish_chain",$("#chain").checked.toString());
+  fd.append("doi",$("#doi").value.trim());
+
+  try{
+    const r=await fetch("/api/audit",{method:"POST",body:fd});
+    if(!r.ok){const t=await r.text();throw new Error(t||("HTTP "+r.status));}
+    render(await r.json());
+  }catch(e){showErr("Screening failed: "+e.message);}
+  finally{runBtn.disabled=false; statusEl.classList.remove("show");}
+};
+
+const TIER={clear:["CLEAR","No unexplained anomalies"],
+  needs_review:["NEEDS REVIEW","Unexplained anomalies present"],
+  high_concern:["HIGH CONCERN","Decisive or reinforcing anomalies"],
+  not_assessed:["NOT ASSESSED",""]};
+const CATS={integrity:"Paper-level integrity",statistics:"Statistical consistency",
+  image:"Image forensics",reference:"Reference integrity"};
+const SEVORD={high:0,medium:1,low:2,info:3};
+
+function render(rep){
+  const t=TIER[rep.risk_tier]||[rep.risk_tier,""], c=rep.counts||{};
+  let h=`<div class="verdict v-${esc(rep.risk_tier)}">
+      <h2>${esc(t[0])}</h2><div>${esc(t[1])}</div>
+      ${rep.executive_summary?`<p style="margin:10px 0 0">${esc(rep.executive_summary)}</p>`:""}
+      <div class="counts"><b>${c.high||0}</b> high · ${c.medium||0} medium · ${c.low||0} low · ${c.info||0} info
+      &nbsp;·&nbsp; ${esc(rep.title_guess||rep.paper_path)} ${rep.llm_used?`· AI panel: ${esc(rep.llm_provider)}`:"· deterministic only"}</div>
+    </div>`;
+
+  if(rep.lead_plan && rep.lead_plan.convene){
+    h+=`<div class="sec-title">Lead reviewer's plan</div><div class="info-card">
+      Convened: <b>${(rep.lead_plan.convene||[]).map(esc).join(", ")||"none"}</b>
+      ${rep.lead_plan.rationale?`<div class="detail" style="margin-top:6px">${esc(rep.lead_plan.rationale)}</div>`:""}</div>`;
+  }
+
+  const byCat={};(rep.findings||[]).forEach(f=>(byCat[f.category]=byCat[f.category]||[]).push(f));
+  ["integrity","statistics","image","reference"].forEach(cat=>{
+    const items=(byCat[cat]||[]).sort((a,b)=>SEVORD[a.severity]-SEVORD[b.severity]);
+    if(!items.length)return;
+    h+=`<div class="sec-title">${esc(CATS[cat]||cat)} (${items.length})</div>`;
+    items.forEach(f=>{
+      const ev=(f.evidence||[]).map(e=>{
+        const loc=e.page?` (page ${esc(e.page)})`:"";
+        return e.quote?`<div class="quote">${esc(e.quote)}${loc}</div>`:(loc?`<div class="notes">${loc}</div>`:"");
+      }).join("");
+      h+=`<div class="finding ${esc(f.severity)}">
+        <div class="top"><span class="tag ${esc(f.severity)}">${esc(f.severity)}</span>
+          <span class="ttl">${esc(f.title)}</span>
+          <span class="meta">${esc(f.detector)} · conf ${esc(f.confidence)}</span></div>
+        <div class="detail">${esc(f.detail)}</div>${ev}
+        ${f.recommendation?`<div class="rec"><b>Check:</b> ${esc(f.recommendation)}</div>`:""}
+      </div>`;
+    });
+  });
+
+  if(!(rep.findings||[]).length){
+    h+=`<div class="sec-title">No findings</div><div class="info-card">All scans came back clean.
+      Note scope: PaperAudit checks reported statistics, figure re-use, and citations — it cannot
+      validate raw data it never sees.</div>`;
+  }
+
+  const a=rep.attestation;
+  if(a && a.attestation_hash){
+    h+=`<div class="sec-title">On-chain attestation</div><div class="info-card">
+      <div>Tier <b>${esc(a.risk_tier)}</b> · paper <code>${esc(a.paper_id)}</code></div>
+      <div style="margin-top:6px">Attestation <code>${esc(a.attestation_hash)}</code></div>
+      <div style="margin-top:4px">PDF hash <code>${esc(a.content_hash)}</code></div>
+      <div class="notes" style="margin-top:8px">Prepared for PaperAuditRegistry.submit() — tamper-evident and ready to record.</div>
+    </div>`;
+  }
+
+  if((rep.notes||[]).length){
+    h+=`<div class="sec-title">Run notes</div><div class="info-card notes">${
+      rep.notes.map(n=>"• "+esc(n)).join("<br/>")}</div>`;
+  }
+
+  results.innerHTML=h; results.style.display="block";
+  results.scrollIntoView({behavior:"smooth",block:"start"});
+}
+</script>
+</body>
+</html>

@@ -154,6 +154,17 @@ def _cmd_chain(args: argparse.Namespace) -> int:
     return 0 if receipt.get("submitted") else 0
 
 
+def _cmd_serve(args: argparse.Namespace) -> int:
+    try:
+        import uvicorn
+    except ImportError:
+        console.print("[red]Web deps missing.[/red] Install with: pip install 'paperaudit[web]'")
+        return 2
+    console.print(f"PaperAudit web UI on [bold]http://{args.host}:{args.port}[/bold]  (Ctrl+C to stop)")
+    uvicorn.run("paperaudit.web.app:app", host=args.host, port=args.port, reload=args.reload)
+    return 0
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     from .demo import build
 
@@ -199,6 +210,12 @@ def main(argv: list[str] | None = None) -> int:
     p_chain.add_argument("--verify-only", action="store_true",
                          help="only recompute and check the attestation hash; do not submit")
     p_chain.set_defaults(func=_cmd_chain)
+
+    p_serve = sub.add_parser("serve", help="run the web UI locally")
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=8000)
+    p_serve.add_argument("--reload", action="store_true", help="auto-reload on code change (dev)")
+    p_serve.set_defaults(func=_cmd_serve)
 
     p_demo = sub.add_parser("demo", help="generate the synthetic demo paper")
     p_demo.add_argument("--out", default=None, help="output PDF path")

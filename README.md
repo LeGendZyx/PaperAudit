@@ -141,6 +141,28 @@ paperaudit check examples/demo_paper.pdf
 
 Every run writes `<paper>.audit.md` (human) and `<paper>.audit.json` (machine). Exit code is `1` for `high_concern`, so it drops straight into CI or an editorial pipeline.
 
+### Web UI (upload a PDF in the browser)
+
+PaperAudit ships a self-contained web front-end (FastAPI + a single-page UI) so
+anyone can screen a paper without touching a terminal.
+
+```bash
+pip install -e ".[web]"
+paperaudit serve                 # http://127.0.0.1:8000
+```
+
+Drag in a PDF, get the verdict, findings-by-category, the lead reviewer's plan,
+and (optionally) a prepared on-chain attestation. The AI panel is **opt-in per
+request**: a visitor pastes their *own* provider key, used for that one request
+and never stored or logged — with no key the deterministic detectors still run.
+
+**Deploy (Render / Railway).** The repo has a `Dockerfile` and `render.yaml`:
+point Render at the repo (New → Blueprint, or a Docker Web Service) and it builds
+and serves the app on a public URL. `$PORT` is honoured automatically; the free
+tier handles the heavy wheels (PyMuPDF, OpenCV). The public demo runs
+deterministic-only by default; set a provider key in the service env to offer a
+server-side AI panel instead.
+
 ### Graceful degradation
 
 PaperAudit is useful at every capability level:

@@ -111,6 +111,8 @@ class LLMConfig:
     base_url: str | None = None
     api_key_env: str = "ANTHROPIC_API_KEY"
     max_tokens: int = 16000
+    api_key: str | None = None  # runtime override (e.g. a key entered in the web UI);
+    #                             when None the backend falls back to api_key_env.
 
 
 _PRESETS: dict[str, LLMConfig] = {
@@ -129,14 +131,15 @@ _PRESETS: dict[str, LLMConfig] = {
 
 
 def resolve_config(provider: str | None = None, model: str | None = None,
-                   base_url: str | None = None) -> LLMConfig:
+                   base_url: str | None = None, api_key: str | None = None) -> LLMConfig:
     provider = (provider or os.environ.get("PAPERAUDIT_PROVIDER") or "anthropic").lower()
     if provider not in _PRESETS:
         # Treat unknown as a generic OpenAI-compatible endpoint; vision off by default.
         cfg = LLMConfig(provider, model or os.environ.get("PAPERAUDIT_MODEL", "unknown"),
                         _envflag("PAPERAUDIT_VISION"), base_url or os.environ.get("PAPERAUDIT_BASE_URL"),
                         os.environ.get("PAPERAUDIT_API_KEY_ENV", "PAPERAUDIT_API_KEY"),
-                        int(os.environ.get("PAPERAUDIT_MAX_TOKENS", "8000")))
+                        int(os.environ.get("PAPERAUDIT_MAX_TOKENS", "8000")),
+                        api_key=api_key or None)
         return cfg
     cfg = _PRESETS[provider]
     return LLMConfig(
@@ -146,6 +149,7 @@ def resolve_config(provider: str | None = None, model: str | None = None,
         base_url=base_url or os.environ.get("PAPERAUDIT_BASE_URL") or cfg.base_url,
         api_key_env=cfg.api_key_env,
         max_tokens=cfg.max_tokens,
+        api_key=api_key or None,
     )
 
 
@@ -198,7 +202,8 @@ class AnthropicBackend(Backend):
         super().__init__(cfg)
         import anthropic
         self._anthropic = anthropic
-        self.client = anthropic.Anthropic()
+        self.client = (anthropic.Anthropic(api_key=cfg.api_key)
+                       if cfg.api_key else anthropic.Anthropic())
 
     def probe(self) -> None:
         import anthropic
@@ -318,7 +323,7 @@ class OpenAICompatBackend(Backend):
         super().__init__(cfg)
         import openai
         self._openai = openai
-        key = os.environ.get(cfg.api_key_env)
+        key = cfg.api_key or os.environ.get(cfg.api_key_env)
         if not key:
             raise BackendUnavailable(
                 f"no API key: set {cfg.api_key_env} for provider '{cfg.provider}'.", "auth")

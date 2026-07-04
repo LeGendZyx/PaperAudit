@@ -25,12 +25,16 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 chain = ["web3>=6", "eth-account>=0.11"]
+web = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "python-multipart>=0.0.9"]
 
 [project.scripts]
 paperaudit = "paperaudit.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"paperaudit.web" = ["static/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
