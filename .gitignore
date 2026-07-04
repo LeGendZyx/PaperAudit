@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# PaperAudit outputs
+*.audit.md
+*.audit.json
+
+# Keep the committed demo paper, ignore ad-hoc ones
+/examples/*.pdf
+!/examples/demo_paper.pdf
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
